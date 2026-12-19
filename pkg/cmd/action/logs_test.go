@@ -27,6 +27,7 @@ import (
 	openv1alpha1resource "buf.build/gen/go/coscene-io/coscene-openapi/protocolbuffers/go/coscene/openapi/dataplatform/v1alpha1/resources"
 	openv1alpha1service "buf.build/gen/go/coscene-io/coscene-openapi/protocolbuffers/go/coscene/openapi/dataplatform/v1alpha1/services"
 	"connectrpc.com/connect"
+	"github.com/coscene-io/cocli/api"
 	"github.com/coscene-io/cocli/internal/iostreams"
 	"github.com/coscene-io/cocli/internal/name"
 	"github.com/pkg/errors"
@@ -34,6 +35,7 @@ import (
 
 // fakeJobRunClient is a test double for api.JobRunInterface.
 type fakeJobRunClient struct {
+	listLimit  int
 	listResult []*openv1alpha1resource.JobRun
 	listErr    error
 	dag        *openv1alpha1resource.JobRunDag
@@ -44,7 +46,8 @@ type fakeJobRunClient struct {
 	getErr   error
 }
 
-func (f *fakeJobRunClient) ListJobRuns(_ context.Context, _ *name.ActionRun) ([]*openv1alpha1resource.JobRun, error) {
+func (f *fakeJobRunClient) ListJobRuns(_ context.Context, _ *name.ActionRun, opts api.ListJobRunsOptions) ([]*openv1alpha1resource.JobRun, error) {
+	f.listLimit = opts.Limit
 	return f.listResult, f.listErr
 }
 
@@ -451,7 +454,7 @@ func TestListJobRunsWithWait(t *testing.T) {
 
 	t.Run("returns runs immediately", func(t *testing.T) {
 		cli := &fakeJobRunClient{listResult: []*openv1alpha1resource.JobRun{{Name: "jr1"}}}
-		got, err := listJobRunsWithWait(context.Background(), cli, actionRun, false, discardIO())
+		got, err := listJobRunsWithWait(context.Background(), cli, actionRun, 1, false, discardIO())
 		if err != nil || len(got) != 1 {
 			t.Fatalf("got %d runs, err %v", len(got), err)
 		}
@@ -459,7 +462,7 @@ func TestListJobRunsWithWait(t *testing.T) {
 
 	t.Run("empty without follow returns empty", func(t *testing.T) {
 		cli := &fakeJobRunClient{listResult: nil}
-		got, err := listJobRunsWithWait(context.Background(), cli, actionRun, false, discardIO())
+		got, err := listJobRunsWithWait(context.Background(), cli, actionRun, 1, false, discardIO())
 		if err != nil || len(got) != 0 {
 			t.Fatalf("got %d runs, err %v", len(got), err)
 		}
@@ -469,7 +472,7 @@ func TestListJobRunsWithWait(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		cli := &fakeJobRunClient{listResult: nil}
-		_, err := listJobRunsWithWait(ctx, cli, actionRun, true, discardIO())
+		_, err := listJobRunsWithWait(ctx, cli, actionRun, 1, true, discardIO())
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("want context.Canceled, got %v", err)
 		}
@@ -499,6 +502,9 @@ func TestSelectJobRun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+		if cli.listLimit != 2 {
+			t.Fatalf("requested %d jobs for index 2", cli.listLimit)
+		}
 		if got.GetName() != "jr2" {
 			t.Fatalf("got %q, want jr2", got.GetName())
 		}
@@ -518,7 +524,7 @@ func TestSelectJobRun(t *testing.T) {
 	t.Run("index 0 is out of range", func(t *testing.T) {
 		cli := &fakeJobRunClient{listResult: threeRuns}
 		_, err := selectJobRun(context.Background(), cli, actionRun, 0, false, discardIO())
-		if err == nil || !strings.Contains(err.Error(), "out of range (valid 1..3)") {
+		if err == nil || !strings.Contains(err.Error(), "out of range (must be at least 1)") {
 			t.Fatalf("expected out-of-range error, got %v", err)
 		}
 	})
