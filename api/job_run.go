@@ -19,6 +19,7 @@ import (
 	"fmt"
 
 	openv1alpha1connect "buf.build/gen/go/coscene-io/coscene-openapi/connectrpc/go/coscene/openapi/dataplatform/v1alpha1/services/servicesconnect"
+	openv1alpha1enums "buf.build/gen/go/coscene-io/coscene-openapi/protocolbuffers/go/coscene/openapi/dataplatform/v1alpha1/enums"
 	openv1alpha1resource "buf.build/gen/go/coscene-io/coscene-openapi/protocolbuffers/go/coscene/openapi/dataplatform/v1alpha1/resources"
 	openv1alpha1service "buf.build/gen/go/coscene-io/coscene-openapi/protocolbuffers/go/coscene/openapi/dataplatform/v1alpha1/services"
 	"connectrpc.com/connect"
@@ -29,9 +30,13 @@ import (
 // constrains page_size to [10, 100].
 const listJobRunsPageSize = 100
 
+type ListJobRunsOptions struct {
+	Limit int // Maximum matching jobs to return; zero means all.
+	State *openv1alpha1enums.JobRunStateEnum_JobRunState
+}
+
 type JobRunInterface interface {
-	// ListJobRuns lists all job runs under an action run.
-	ListJobRuns(ctx context.Context, actionRun *name.ActionRun) ([]*openv1alpha1resource.JobRun, error)
+	ListJobRuns(ctx context.Context, actionRun *name.ActionRun, opts ListJobRunsOptions) ([]*openv1alpha1resource.JobRun, error)
 
 	// GetJobRun gets a single job run by resource name.
 	GetJobRun(ctx context.Context, jobRunName string) (*openv1alpha1resource.JobRun, error)
@@ -52,11 +57,13 @@ func NewJobRunClient(jobRunServiceClient openv1alpha1connect.JobRunServiceClient
 	return &jobRunClient{jobRunServiceClient: jobRunServiceClient}
 }
 
-func (c *jobRunClient) ListJobRuns(ctx context.Context, actionRun *name.ActionRun) ([]*openv1alpha1resource.JobRun, error) {
+func (c *jobRunClient) ListJobRuns(ctx context.Context, actionRun *name.ActionRun, opts ListJobRunsOptions) ([]*openv1alpha1resource.JobRun, error) {
 	var (
 		pageToken string
+		scanned   int64
 		ret       []*openv1alpha1resource.JobRun
 	)
+	seen := make(map[string]bool)
 
 	for {
 		req := connect.NewRequest(&openv1alpha1service.ListJobRunsRequest{
@@ -69,14 +76,29 @@ func (c *jobRunClient) ListJobRuns(ctx context.Context, actionRun *name.ActionRu
 			return nil, fmt.Errorf("failed to list job runs: %w", err)
 		}
 
-		ret = append(ret, res.Msg.GetJobRuns()...)
+		// OpenAPI has no state filter. Count matches, not scanned rows, toward the limit.
+		for _, run := range res.Msg.GetJobRuns() {
+			if opts.State != nil && run.GetState() != *opts.State {
+				continue
+			}
+			ret = append(ret, run)
+			if opts.Limit > 0 && len(ret) == opts.Limit {
+				return ret, nil
+			}
+		}
+		scanned += int64(len(res.Msg.GetJobRuns()))
 		pageToken = res.Msg.GetNextPageToken()
 		if pageToken == "" {
-			break
+			if total := res.Msg.GetTotalSize(); total > scanned {
+				return nil, fmt.Errorf("incomplete job run list: server returned %d of %d jobs without a next page token", scanned, total)
+			}
+			return ret, nil
 		}
+		if seen[pageToken] {
+			return nil, fmt.Errorf("failed to list job runs: server repeated a page token")
+		}
+		seen[pageToken] = true
 	}
-
-	return ret, nil
 }
 
 func (c *jobRunClient) GetJobRun(ctx context.Context, jobRunName string) (*openv1alpha1resource.JobRun, error) {

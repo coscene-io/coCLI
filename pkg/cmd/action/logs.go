@@ -162,7 +162,10 @@ of whether the run is in progress or already completed.
 // nothing to stream and the situation has already been reported to the user
 // (e.g. no job runs without --follow).
 func selectJobRun(ctx context.Context, cli api.JobRunInterface, actionRun *name.ActionRun, jobIndex int, follow bool, io *iostreams.IOStreams) (*openv1alpha1resource.JobRun, error) {
-	jobRuns, err := listJobRunsWithWait(ctx, cli, actionRun, follow, io)
+	if jobIndex < 1 {
+		return nil, fmt.Errorf("job index %d out of range (must be at least 1)", jobIndex)
+	}
+	jobRuns, err := listJobRunsWithWait(ctx, cli, actionRun, jobIndex, follow, io)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +173,7 @@ func selectJobRun(ctx context.Context, cli api.JobRunInterface, actionRun *name.
 		io.Println("No job runs found")
 		return nil, nil
 	}
-	if jobIndex < 1 || jobIndex > len(jobRuns) {
+	if jobIndex > len(jobRuns) {
 		return nil, fmt.Errorf("job index %d out of range (valid 1..%d)", jobIndex, len(jobRuns))
 	}
 	return jobRuns[jobIndex-1], nil
@@ -178,10 +181,10 @@ func selectJobRun(ctx context.Context, cli api.JobRunInterface, actionRun *name.
 
 // listJobRunsWithWait lists job runs, optionally polling while empty when
 // --follow is set (the action run may not have scheduled any job runs yet).
-func listJobRunsWithWait(ctx context.Context, cli api.JobRunInterface, actionRun *name.ActionRun, follow bool, io *iostreams.IOStreams) ([]*openv1alpha1resource.JobRun, error) {
+func listJobRunsWithWait(ctx context.Context, cli api.JobRunInterface, actionRun *name.ActionRun, limit int, follow bool, io *iostreams.IOStreams) ([]*openv1alpha1resource.JobRun, error) {
 	delay := reconnectBaseDelay
 	for attempt := 0; ; attempt++ {
-		jobRuns, err := cli.ListJobRuns(ctx, actionRun)
+		jobRuns, err := cli.ListJobRuns(ctx, actionRun, api.ListJobRunsOptions{Limit: limit})
 		if err != nil {
 			return nil, err
 		}
